@@ -3,7 +3,8 @@
 ## 1.3.1 (unreleased)
 
 
-- Nothing changed yet.
+- Detect direct `hasattr` calls using the AST, avoiding comments and strings
+  and covering multiline and multiple calls.
 
 
 ## 1.3.0 (2026-11-01)

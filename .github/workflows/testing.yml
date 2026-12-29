@@ -31,7 +31,7 @@ jobs:
             pyproject.toml
           python-version: ${{ matrix.python-version }}
       - name: Test
-        run: uvx --with flake8 pytest run_tests.py
+        run: uvx --with . pytest run_tests.py
 
   lint:
     name: Lint code

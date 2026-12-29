@@ -1,19 +1,18 @@
 from flake8_plone_hasattr import PloneHasattrChecker
-from unittest import mock
 
-import os
+import ast
+import pytest
+import subprocess
+import sys
 import textwrap
 
 
-def write_python_file(tmpdir, content):
-    source = textwrap.dedent(content)
-    file_path = os.path.join(str(tmpdir), 'test.py')
-    with open(file_path, 'w') as python_file:
-        python_file.write(source)
-    return file_path
+def checker_for(source):
+    source = textwrap.dedent(source)
+    return PloneHasattrChecker(ast.parse(source), source.splitlines(True))
 
 
-def check_code(source, tmpdir, expected_codes=None):
+def check_code(source, expected_codes=None):
     """Check if the given source code generates the given flake8 errors
 
     If `expected_codes` is a string is converted to a list,
@@ -24,8 +23,7 @@ def check_code(source, tmpdir, expected_codes=None):
     elif expected_codes is None:
         expected_codes = []
 
-    file_path = write_python_file(tmpdir, source)
-    checker = PloneHasattrChecker(None, file_path)
+    checker = checker_for(source)
     return_values = list(checker.run())
 
     assert len(return_values) == len(expected_codes)
@@ -33,51 +31,109 @@ def check_code(source, tmpdir, expected_codes=None):
         assert item[2].startswith(f'{code} ')
 
 
-def test_all_good(tmpdir):
+def test_all_good():
     source = 'import os'
-    check_code(source, tmpdir)
+    check_code(source)
 
 
-def test_error(tmpdir):
+def test_error():
     source = 'hasattr("foo")'
-    check_code(source, tmpdir, 'P002')
+    check_code(source, 'P002')
 
 
-def test_line(tmpdir):
+def test_line():
     source = """
     a = 3
     hasattr(a, "max")
     """
-    file_path = write_python_file(tmpdir, source)
-    checker = PloneHasattrChecker(None, file_path)
+    checker = checker_for(source)
     return_values = list(checker.run())
 
     assert return_values[0][0] == 3
 
 
-def test_column(tmpdir):
+def test_column():
     source = """
     class MyObject:
         def my_function(self):
             hasattr(a, "max")
     """
-    file_path = write_python_file(tmpdir, source)
-    checker = PloneHasattrChecker(None, file_path)
+    checker = checker_for(source)
     return_values = list(checker.run())
 
     assert return_values[0][1] == 8
 
 
-@mock.patch('flake8_plone_hasattr.stdin_utils.stdin_get_value')
-def test_stdin(stdin_get_value):
-    source = """
-    a = 3
-    hasattr(a, "max")
-    """
-    stdin_value = mock.Mock()
-    stdin_value.splitlines.return_value = textwrap.dedent(source).split('\n')
-    stdin_get_value.return_value = stdin_value
+def test_stdin():
+    source = 'a = 3\nhasattr(a, "max")\n'
+    result = subprocess.run(
+        [sys.executable, '-m', 'flake8', '--isolated', '--select=P002', '-'],
+        input=source,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stdout.count('P002') == 1
+    assert result.stderr == ''
 
-    checker = PloneHasattrChecker(None, 'stdin')
-    return_values = list(checker.run())
-    assert len(return_values) == 1
+
+@pytest.mark.parametrize(
+    ('source', 'expected'),
+    [
+        ('# hasattr(obj, "thing")\n', []),
+        ('text = "call hasattr(obj, thing)"\n', []),
+        ('def hasattr(obj, name):\n    pass\n', []),
+        ('obj.hasattr("thing")\n', []),
+        ('hasattr\n', []),
+        ('if hasattr (obj, "thing"):\n    pass\n', ['1:4']),
+        ('hasattr(\n    obj,\n    "thing",\n)\n', ['1:1']),
+        ('result = (hasattr(obj, "thing"))\n', ['1:11']),
+        ('hasattr(a, "a"); hasattr(b, "b")\n', ['1:1', '1:18']),
+        ('é = 1; hasattr(obj, "thing")\n', ['1:8']),
+        ('hasattr(obj, "thing")  # noqa: P002\n', []),
+    ],
+)
+def test_flake8_stdin_locations(source, expected):
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-m',
+            'flake8',
+            '--isolated',
+            '--select=P002',
+            '--format=%(row)d:%(col)d',
+            '-',
+        ],
+        input=source,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.stderr == ''
+    assert result.returncode == bool(expected)
+    assert result.stdout.splitlines() == expected
+
+
+def test_flake8_non_utf8_file(tmp_path):
+    path = tmp_path / 'latin1.py'
+    path.write_bytes(
+        '# coding: latin-1\né = 1; hasattr(obj, "thing")\n'.encode('latin-1')
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-m',
+            'flake8',
+            '--isolated',
+            '--select=P002',
+            '--format=%(row)d:%(col)d',
+            str(path),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.stderr == ''
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == ['2:8']
