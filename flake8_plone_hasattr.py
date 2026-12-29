@@ -1,8 +1,4 @@
-from flake8 import utils as stdin_utils
-
-import re
-
-HASATTR_RE = re.compile(r'(^|.*\s)(?P<h>hasattr)\(.+\).*')
+import ast
 
 
 class PloneHasattrChecker:
@@ -13,17 +9,20 @@ class PloneHasattrChecker:
         '"getattr" to avoid exception swallowing'
     )
 
-    def __init__(self, tree, filename):
-        self.filename = filename
+    def __init__(self, tree, lines):
+        self.tree = tree
+        self.lines = lines
 
     def run(self):
-        if self.filename == 'stdin':
-            lines = stdin_utils.stdin_get_value().splitlines(True)
-        else:
-            with open(self.filename) as f:
-                lines = f.readlines()
-
-        for lineno, line in enumerate(lines, start=1):
-            found = HASATTR_RE.search(line)
-            if found:
-                yield lineno, line.find('hasattr'), self.message, type(self)
+        for node in ast.walk(self.tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == 'hasattr'
+            ):
+                name = node.func
+                # AST offsets are UTF-8 byte offsets, whereas Flake8 reports
+                # columns in characters.
+                line = self.lines[name.lineno - 1]
+                column = len(line.encode('utf-8')[: name.col_offset].decode('utf-8'))
+                yield name.lineno, column, self.message, type(self)
